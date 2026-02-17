@@ -1,28 +1,41 @@
 "use client"
 
 import type React from "react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Sidebar } from "@/components/sidebar"
 import { Scissors, DollarSign, Percent, Plus, Trash2, Edit3 } from "lucide-react"
+import { toast } from "@/hooks/use-toast"
 
-const barbers = [
-  { id: 1, name: "Carlos López" },
-  { id: 2, name: "Miguel Torres" },
-  { id: 3, name: "Andrés García" },
-]
+type Barber = {
+  id: string
+  nombre: string
+  activo: boolean
+}
 
-const servicesData = [
-  { id: 1, name: "Corte Clásico", price: 250 },
-  { id: 2, name: "Corte Fade", price: 300 },
-  { id: 3, name: "Barba Completa", price: 180 },
-  { id: 4, name: "Corte + Barba", price: 400 },
-  { id: 5, name: "Tratamiento Capilar", price: 350 },
-  { id: 6, name: "Diseño de Cejas", price: 80 },
-  { id: 7, name: "Afeitado Clásico", price: 150 },
-]
+type Servicio = {
+  id: string
+  nombre: string
+  precio_sugerido: number
+}
+
+async function fetchJson<T>(input: RequestInfo, init?: RequestInit): Promise<T> {
+  const res = await fetch(input, init)
+  const json = await res.json().catch(() => ({}))
+
+  if (!res.ok) {
+    const msg =
+      json && typeof json === "object" && "error" in json && typeof (json as any).error === "string"
+        ? (json as any).error
+        : "Request failed"
+    throw new Error(msg)
+  }
+
+  return json as T
+}
 
 interface SelectedService {
   id: number
+  servicioId: string
   name: string
   price: number
   customPrice: number
@@ -30,6 +43,9 @@ interface SelectedService {
 }
 
 export default function VentaServiciosPage() {
+  const [barberos, setBarberos] = useState<Barber[]>([])
+  const [servicios, setServicios] = useState<Servicio[]>([])
+  const [loading, setLoading] = useState(true)
   const [selectedBarber, setSelectedBarber] = useState("")
   const [selectedServices, setSelectedServices] = useState<SelectedService[]>([])
   const [serviceToAdd, setServiceToAdd] = useState("")
@@ -38,19 +54,42 @@ export default function VentaServiciosPage() {
   const commission = total * 0.5
   const businessEarnings = total - commission
 
+  const loadData = async () => {
+    setLoading(true)
+    try {
+      const [barberosRes, serviciosRes] = await Promise.all([
+        fetchJson<{ data: Barber[] }>("/api/barberos", { method: "GET" }),
+        fetchJson<{ data: Servicio[] }>("/api/servicios", { method: "GET" }),
+      ])
+
+      setBarberos(barberosRes.data.filter((b) => b.activo))
+      setServicios(serviciosRes.data)
+    } catch (e) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: e instanceof Error ? e.message : "No se pudieron cargar datos",
+      })
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadData()
+  }, [])
+
   const handleAddService = () => {
-    console.log("[v0] serviceToAdd value:", serviceToAdd)
-    const service = servicesData.find((s) => s.id.toString() === serviceToAdd)
-    console.log("[v0] Found service:", service)
+    const service = servicios.find((s) => s.id === serviceToAdd)
     if (service) {
       const newService: SelectedService = {
         id: Date.now(),
-        name: service.name,
-        price: service.price,
-        customPrice: service.price,
+        servicioId: service.id,
+        name: service.nombre,
+        price: service.precio_sugerido,
+        customPrice: service.precio_sugerido,
         isEditing: false,
       }
-      console.log("[v0] Adding new service:", newService)
       setSelectedServices([...selectedServices, newService])
       setServiceToAdd("")
     }
@@ -73,15 +112,37 @@ export default function VentaServiciosPage() {
     )
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const barberName = barbers.find((b) => b.id.toString() === selectedBarber)?.name
-    const servicesList = selectedServices.map((s) => `${s.name} ($${s.customPrice})`).join(", ")
-    alert(
-      `Venta de servicios registrada!\n\nBarbero: ${barberName}\nServicios: ${servicesList}\n\nTotal: $${total.toLocaleString()}\nComisión Barbero (50%): $${commission.toLocaleString()}\nGanancia Negocio: $${businessEarnings.toLocaleString()}`
-    )
-    setSelectedBarber("")
-    setSelectedServices([])
+
+    if (!selectedBarber || selectedServices.length === 0) return
+
+    try {
+      await fetchJson<{ ok: true; venta_id: string }>("/api/ventas-servicios", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          barbero_id: selectedBarber,
+          metodo_pago: "efectivo",
+          items: selectedServices.map((s) => ({
+            servicio_id: s.servicioId,
+            precio_cobrado: s.customPrice,
+            cantidad: 1,
+          })),
+        }),
+      })
+
+      toast({ title: "Venta registrada", description: `Total: $${total.toLocaleString()}` })
+      setSelectedBarber("")
+      setSelectedServices([])
+      setServiceToAdd("")
+    } catch (e) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: e instanceof Error ? e.message : "No se pudo registrar la venta",
+      })
+    }
   }
 
   const isValid = selectedBarber && selectedServices.length > 0
@@ -117,11 +178,17 @@ export default function VentaServiciosPage() {
                     <option value="" disabled>
                       Selecciona un barbero
                     </option>
-                    {barbers.map((barber) => (
-                      <option key={barber.id} value={barber.id} className="bg-background">
-                        {barber.name}
+                    {loading ? (
+                      <option value="" disabled>
+                        Cargando...
                       </option>
-                    ))}
+                    ) : (
+                      barberos.map((barbero) => (
+                        <option key={barbero.id} value={barbero.id} className="bg-background">
+                          {barbero.nombre}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
@@ -140,11 +207,17 @@ export default function VentaServiciosPage() {
                       className="flex-1 px-4 py-3 rounded-xl bg-muted/50 border border-border text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all appearance-none cursor-pointer"
                     >
                       <option value="">Selecciona un servicio</option>
-                      {servicesData.map((service) => (
-                        <option key={service.id} value={service.id} className="bg-background">
-                          {service.name} - ${service.price}
+                      {loading ? (
+                        <option value="" disabled>
+                          Cargando...
                         </option>
-                      ))}
+                      ) : (
+                        servicios.map((service) => (
+                          <option key={service.id} value={service.id} className="bg-background">
+                            {service.nombre} - ${service.precio_sugerido}
+                          </option>
+                        ))
+                      )}
                     </select>
                     <button
                       type="button"

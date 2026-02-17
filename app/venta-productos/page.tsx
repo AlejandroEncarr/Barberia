@@ -1,23 +1,36 @@
 "use client"
 
 import type React from "react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Sidebar } from "@/components/sidebar"
 import { ShoppingCart, DollarSign, Plus, Trash2, Package } from "lucide-react"
+import { toast } from "@/hooks/use-toast"
 
-const productsData = [
-  { id: 1, name: "Cera para Cabello", price: 180, stock: 25 },
-  { id: 2, name: "Aceite para Barba", price: 220, stock: 18 },
-  { id: 3, name: "Shampoo Profesional", price: 150, stock: 30 },
-  { id: 4, name: "Gel Fijador", price: 120, stock: 40 },
-  { id: 5, name: "Aftershave Premium", price: 200, stock: 15 },
-  { id: 6, name: "Pomada Mate", price: 160, stock: 22 },
-  { id: 7, name: "Loción Capilar", price: 190, stock: 12 },
-]
+type Product = {
+  id: string
+  nombre: string
+  precio_venta: number
+  stock: number
+}
+
+async function fetchJson<T>(input: RequestInfo, init?: RequestInit): Promise<T> {
+  const res = await fetch(input, init)
+  const json = await res.json().catch(() => ({}))
+
+  if (!res.ok) {
+    const msg =
+      json && typeof json === "object" && "error" in json && typeof (json as any).error === "string"
+        ? (json as any).error
+        : "Request failed"
+    throw new Error(msg)
+  }
+
+  return json as T
+}
 
 interface SelectedProduct {
   id: number
-  productId: number
+  productId: string
   name: string
   price: number
   quantity: number
@@ -25,13 +38,38 @@ interface SelectedProduct {
 }
 
 export default function VentaProductosPage() {
+  const [products, setProducts] = useState<Product[]>([])
+  const [loadingProducts, setLoadingProducts] = useState(true)
   const [selectedProducts, setSelectedProducts] = useState<SelectedProduct[]>([])
   const [productToAdd, setProductToAdd] = useState("")
 
   const total = selectedProducts.reduce((acc, p) => acc + p.price * p.quantity, 0)
 
+  const loadProducts = async () => {
+    setLoadingProducts(true)
+    try {
+      const result = await fetchJson<{ data: Product[] }>("/api/productos", {
+        method: "GET",
+        headers: { "Content-Type": "application/json" },
+      })
+      setProducts(result.data)
+    } catch (e) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: e instanceof Error ? e.message : "No se pudieron cargar productos",
+      })
+    } finally {
+      setLoadingProducts(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadProducts()
+  }, [])
+
   const handleAddProduct = () => {
-    const product = productsData.find((p) => p.id.toString() === productToAdd)
+    const product = products.find((p) => p.id === productToAdd)
     if (product) {
       const existing = selectedProducts.find((p) => p.productId === product.id)
       if (existing) {
@@ -46,8 +84,8 @@ export default function VentaProductosPage() {
         const newProduct: SelectedProduct = {
           id: Date.now(),
           productId: product.id,
-          name: product.name,
-          price: product.price,
+          name: product.nombre,
+          price: product.precio_venta,
           quantity: 1,
           maxStock: product.stock,
         }
@@ -75,15 +113,32 @@ export default function VentaProductosPage() {
     )
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    const productsList = selectedProducts
-      .map((p) => `${p.name} x${p.quantity} ($${(p.price * p.quantity).toLocaleString()})`)
-      .join("\n")
-    alert(
-      `Venta de productos registrada!\n\nProductos:\n${productsList}\n\nTotal (100% Negocio): $${total.toLocaleString()}`
-    )
-    setSelectedProducts([])
+
+    if (selectedProducts.length === 0) return
+
+    try {
+      await fetchJson<{ ok: true; venta_id: string }>("/api/ventas-productos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: selectedProducts.map((p) => ({ producto_id: p.productId, cantidad: p.quantity })),
+          metodo_pago: "efectivo",
+          barbero_id: null,
+        }),
+      })
+
+      toast({ title: "Venta registrada", description: `Total: $${total.toLocaleString()}` })
+      setSelectedProducts([])
+      await loadProducts()
+    } catch (e) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: e instanceof Error ? e.message : "No se pudo registrar la venta",
+      })
+    }
   }
 
   const isValid = selectedProducts.length > 0
@@ -102,9 +157,6 @@ export default function VentaProductosPage() {
                 </div>
                 <div>
                   <h1 className="text-2xl font-bold text-foreground">Venta de Productos</h1>
-                  <p className="text-sm text-muted-foreground">
-                    100% ganancia para el negocio
-                  </p>
                 </div>
               </div>
 
@@ -124,11 +176,17 @@ export default function VentaProductosPage() {
                       className="flex-1 px-4 py-3 rounded-xl bg-muted/50 border border-border text-foreground focus:outline-none focus:ring-2 focus:ring-purple-500/50 focus:border-purple-500 transition-all appearance-none cursor-pointer"
                     >
                       <option value="">Selecciona un producto</option>
-                      {productsData.map((product) => (
-                        <option key={product.id} value={product.id} className="bg-background">
-                          {product.name} - ${product.price} (Stock: {product.stock})
+                      {loadingProducts ? (
+                        <option value="" disabled>
+                          Cargando...
                         </option>
-                      ))}
+                      ) : (
+                        products.map((product) => (
+                          <option key={product.id} value={product.id} className="bg-background">
+                            {product.nombre} - ${product.precio_venta} (Stock: {product.stock})
+                          </option>
+                        ))
+                      )}
                     </select>
                     <button
                       type="button"
@@ -219,11 +277,6 @@ export default function VentaProductosPage() {
                     </span>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-purple-500/10 border border-purple-500/20">
-                    <p className="text-xs text-purple-400 text-center">
-                      Las ventas de productos son 100% ganancia del negocio
-                    </p>
-                  </div>
                 </div>
 
                 {/* Submit Button */}
